@@ -37,6 +37,10 @@ interface IsochroneResp {
   geojson: GeoJSON.FeatureCollection;
 }
 
+// 开发模式前端跑在 Vite(5173),后端在 8080;
+// 发布模式下页面由 Go 内嵌服务于 8080,使用同源相对路径 /api。
+const API_BASE = import.meta.env.DEV ? "http://127.0.0.1:8080" : "";
+
 const cities = ref<City[]>([]);
 const city = ref<string>("");
 const maxTime = ref<number>(60);
@@ -175,7 +179,7 @@ onMounted(async () => {
   });
 
   try {
-    const resp = await fetch("http://127.0.0.1:8080/api/cities");
+    const resp = await fetch(`${API_BASE}/api/cities`);
     const data = await resp.json();
 
     cities.value = data.cities;
@@ -230,7 +234,7 @@ async function search() {
   searchDone.value = false;
   try {
     const resp = await fetch(
-      `http://127.0.0.1:8080/api/geocode?city=${encodeURIComponent(city.value)}&q=${encodeURIComponent(q)}`,
+      `${API_BASE}/api/geocode?city=${encodeURIComponent(city.value)}&q=${encodeURIComponent(q)}`,
     );
     if (!resp.ok) {
       const err = await resp
@@ -261,7 +265,7 @@ async function compute() {
   computing.value = true;
   errorMsg.value = "";
   try {
-    const resp = await fetch("http://127.0.0.1:8080/api/isochrone", {
+    const resp = await fetch(`${API_BASE}/api/isochrone`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

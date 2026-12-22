@@ -76,6 +76,10 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置失败: %w", err)
 	}
 
+	// 相对数据路径若不在当前工作目录下，则回退到可执行文件所在目录解析
+	c.Data.Root = resolveDir(c.Data.Root)
+	c.Data.Fallback = resolveDir(c.Data.Fallback)
+
 	// 未手动配置 cities 时，自动扫描 data.root。
 	if len(c.Cities) == 0 {
 		if c.Data.Root == "" {
@@ -241,6 +245,23 @@ func (c *Config) validate() error {
 	}
 
 	return nil
+}
+
+// resolveDir 优先使用当前工作目录下的相对路径，不存在时再相对可执行文件目录解析。
+func resolveDir(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	if exe, err := os.Executable(); err == nil {
+		alt := filepath.Join(filepath.Dir(exe), p)
+		if _, err := os.Stat(alt); err == nil {
+			return alt
+		}
+	}
+	return p
 }
 
 func inRange(min, max, lo, hi float64) bool {

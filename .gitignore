@@ -1,9 +1,13 @@
 data/raw/
 .tmp/
 .zcode/
+dist-release/
 backend/server.exe
 node_modules/
 dist/
+# 后端内嵌的前端构建产物需要入库,保证 clone 后可 go build
+!backend/web/dist/
+!backend/web/dist/**
 __pycache__/
 
 # If you prefer the allow list template instead of the deny list, see community template:
