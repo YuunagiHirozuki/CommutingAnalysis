@@ -37,6 +37,7 @@ func main() {
 
 	// 逐城市加载;全部失败才回退 TEST DATA
 	engines := make(map[string]*service.Engine, len(cfg.Cities))
+	loadedCities := make([]config.CityConfig, 0, len(cfg.Cities))
 	var failed []string
 	for _, ct := range cfg.Cities {
 		eng, err := service.LoadCity(cfg, ct)
@@ -46,6 +47,7 @@ func main() {
 			continue
 		}
 		engines[ct.Code] = eng
+		loadedCities = append(loadedCities, ct)
 		fmt.Printf("[city] %-8s %d 节点 / %d 弧,加载 %dms,目录 %s\n",
 			ct.Code, eng.Graph.NodeCount(), eng.Graph.ArcCount(), eng.LoadMs, ct.DataDir)
 	}
@@ -57,9 +59,26 @@ func main() {
 			log.Fatalf("回退数据也不可用: %v", err)
 		}
 		engines[scope.Code] = eng
+		loadedCities = []config.CityConfig{scope}
 	}
 
-	r := api.NewRouter(cfg, engines)
+	// 全局连通网络:仅加载了一个城市时直接复用该引擎,否则合并全部已加载城市。
+	// 城市之间是否连通由合并图的真实边(步行接驳/显式跨城边/同站去重)决定。
+	var global *service.Engine
+	if len(loadedCities) == 1 {
+		global = engines[loadedCities[0].Code]
+	} else {
+		merged, err := service.LoadMerged(cfg, loadedCities)
+		if err != nil {
+			log.Printf("[warn] 全局连通网络构建失败,跨城分析不可用: %v", err)
+		} else {
+			global = merged
+			fmt.Printf("[merged] 全局连通网络 %d 节点 / %d 弧,合并加载 %dms\n",
+				merged.Graph.NodeCount(), merged.Graph.ArcCount(), merged.LoadMs)
+		}
+	}
+
+	r := api.NewRouter(cfg, engines, global)
 	serveFrontend(r)
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Server.Port)
 	url := "http://" + addr

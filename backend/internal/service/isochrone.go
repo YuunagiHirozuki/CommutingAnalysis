@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 
 	"backend/internal/geo"
@@ -16,6 +17,14 @@ type IsochroneRequest struct {
 	IncludeNetwork bool    `json:"includeNetwork"` // 是否返回可达子网络线路(前端开关控制)
 }
 
+// CityStat 单个城市的可达站点/网格统计。
+type CityStat struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Stations int    `json:"stations"`
+	Cells    int    `json:"cells"`
+}
+
 // IsochroneResult 可达区域计算结果。
 type IsochroneResult struct {
 	MaxTime           float64                `json:"maxTime"`
@@ -23,6 +32,7 @@ type IsochroneResult struct {
 	EntryStations     []StationInfo          `json:"entryStations"` // 接入图的多源起点
 	ComputeMs         int64                  `json:"computeMs"`
 	GridCells         int                    `json:"gridCells"`
+	ReachedCities     []CityStat             `json:"reachedCities"`
 	GeoJSON           *geo.FeatureCollection `json:"geojson"`
 	TestData          bool                   `json:"testData"`         // 结果是否基于 TEST DATA
 	Notice            string                 `json:"notice,omitempty"` // 数据覆盖范围外的提示
@@ -65,6 +75,9 @@ func (e *Engine) Isochrone(req IsochroneRequest) (*IsochroneResult, error) {
 	}
 	cells := geo.ComputeCells(times, stops, cfg)
 
+	// 按城市统计可达站点与网格(单城引擎退化为只有当前城市一项)
+	reachedCities := e.buildReachedCities(times, cells)
+
 	// 起点在当前城市数据覆盖范围外时照常计算(按最近站点接入),
 	// 但返回明确提示,由前端展示
 	b := e.City.BBox
@@ -86,11 +99,65 @@ func (e *Engine) Isochrone(req IsochroneRequest) (*IsochroneResult, error) {
 		EntryStations:     entries,
 		ComputeMs:         time.Since(start).Milliseconds(),
 		GridCells:         len(cells),
+		ReachedCities:     reachedCities,
 		GeoJSON:           geo.CellsToGeoJSON(cells),
 		TestData:          e.IsTest,
 		Notice:            notice,
 		Network:           network,
 	}, nil
+}
+
+// buildReachedCities 统计每个城市贡献的可达站点数与网格数,
+// 按站点数降序排列(站点数相同按 code 排序),保证输出稳定。
+func (e *Engine) buildReachedCities(times map[int64]float64, cells []geo.Cell) []CityStat {
+	stations := make(map[string]int)
+	cellsByCity := make(map[string]int)
+	for id := range times {
+		code := e.NodeCity[id]
+		if code == "" {
+			code = e.City.Code
+		}
+		stations[code]++
+	}
+	for _, c := range cells {
+		code := e.NodeCity[c.StopID]
+		if code == "" {
+			code = e.City.Code
+		}
+		cellsByCity[code]++
+	}
+	codes := make([]string, 0, len(stations))
+	for code := range stations {
+		codes = append(codes, code)
+	}
+	sort.Slice(codes, func(i, j int) bool {
+		if stations[codes[i]] != stations[codes[j]] {
+			return stations[codes[i]] > stations[codes[j]]
+		}
+		return codes[i] < codes[j]
+	})
+	out := make([]CityStat, 0, len(codes))
+	for _, code := range codes {
+		out = append(out, CityStat{
+			Code:     code,
+			Name:     e.cityName(code),
+			Stations: stations[code],
+			Cells:    cellsByCity[code],
+		})
+	}
+	return out
+}
+
+func (e *Engine) cityName(code string) string {
+	if name := e.CityNames[code]; name != "" {
+		return name
+	}
+	for _, ct := range e.Cfg.Cities {
+		if ct.Code == code {
+			return ct.Name
+		}
+	}
+	return code
 }
 
 // ReachableNetwork 返回两端站点均可达的原始公交/地铁线路几何。

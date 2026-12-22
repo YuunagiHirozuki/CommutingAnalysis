@@ -16,8 +16,13 @@
 重新生成发布包：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version v0.1.0
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version v1.0.0
 ```
+
+> v1.0.0 新增**通用跨城分析**:后端启动时把全部已加载城市合成一张全局连通图
+> (跨城同站自动去重 + 200m 步行接驳 + 可选显式跨城边),不写死任何城市组合。
+> 前端「自动跨城分析」开关**默认关闭**;开启后沿连通网络自动扩展到任意连通城市,
+> 结果按城市拆分可达站点/网格数。城市之间是否连通由数据中的真实连接决定。
 
 ## 项目结构
 
@@ -110,11 +115,23 @@ pnpm run dev
 > 说明：地名搜索(/api/geocode)代理 OpenStreetMap Nominatim 外部服务，需要外网访问；
 > 如需代理请在 `backend/config/config.json` 的 `network.proxyURL` 配置。
 
-1. 侧边栏选择城市
-2. 地名搜索(如"广州塔")或地图单击选择起点
-3. 选择最大时间 30/45/60/90 分钟
-4. 点击「计算可达区域」,查看分色网格与入口站点
-5. 可选显示公共交通线路网络、卫星图切换。
+1. 侧边栏选择城市 / 地图视角
+2. 如当前城市存在连通城市且需要跨城分析,勾选「自动跨城分析」(默认关闭)
+3. 地名搜索(如"广州塔")或地图单击选择起点
+4. 选择最大时间 30/45/60/90 分钟
+5. 点击「计算可达区域」,查看分色网格、入口站点与按城市统计的可达结果
+6. 可选显示公共交通线路网络、卫星图切换。
+
+### 跨城连通数据说明
+
+- 系统自动发现 `data/` 下各城市,只要两城站点在 `walkLinkMaxM`(默认 200m)内,
+  就会在全局图中自动产生接驳边并归入同一连通网络;同类型同名且相距 ≤ 30m 的
+  跨城站点会合并去重。
+- 若两城没有相邻站点但存在城际线路,可在 `data/cross_city_edges.json` 中补充显式连接
+  (JSON 数组,字段:`fromCity`、`fromStop`、`toCity`、`toStop`、`distanceM`、`mode`,
+  其中 stop 为该城市 `nodes.json` 的本地 ID;`mode` 支持 `bus`/`metro`/`walk`)。
+- `GET /api/cities` 返回每个城市的 `connectedWith`;`POST /api/isochrone` 可传
+  `scope: "connected"` 在全局连通图上计算,响应含 `reachedCities` 分城市统计。
 
 ## 测试
 

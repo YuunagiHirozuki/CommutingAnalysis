@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,25 +16,38 @@ import (
 	"backend/internal/service"
 )
 
-// Server API 服务器,持有全部已加载城市的引擎。
+// Server API 服务器,持有全部已加载城市的引擎与全局合并引擎。
 type Server struct {
-	Cfg     *config.Config
-	Engines map[string]*service.Engine
-	client  *http.Client // 外部服务(地址搜索)用;支持配置代理
+	Cfg       *config.Config
+	Engines   map[string]*service.Engine
+	Global    *service.Engine     // 所有已加载城市的连通合并图(跨城分析用)
+	Connected map[string][]string // city code -> 同连通分量内的其他城市 code
+	client    *http.Client        // 外部服务(地址搜索)用;支持配置代理
 }
 
 // NewRouter 构建路由(含开发环境 CORS)。
-func NewRouter(cfg *config.Config, engines map[string]*service.Engine) *gin.Engine {
+func NewRouter(cfg *config.Config, engines map[string]*service.Engine, global *service.Engine) *gin.Engine {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.Network.ProxyURL != "" {
 		if pu, err := url.Parse(cfg.Network.ProxyURL); err == nil {
 			transport.Proxy = http.ProxyURL(pu)
 		}
 	}
+	connected := map[string][]string{}
+	if global != nil {
+		connected = global.CityConnectivity()
+	}
+	for code := range engines {
+		if _, ok := connected[code]; !ok {
+			connected[code] = []string{}
+		}
+	}
 	s := &Server{
-		Cfg:     cfg,
-		Engines: engines,
-		client:  &http.Client{Timeout: 8 * time.Second, Transport: transport},
+		Cfg:       cfg,
+		Engines:   engines,
+		Global:    global,
+		Connected: connected,
+		client:    &http.Client{Timeout: 8 * time.Second, Transport: transport},
 	}
 	r := gin.Default()
 	r.Use(cors())
@@ -106,8 +120,13 @@ func (s *Server) cities(c *gin.Context) {
 		if !ok {
 			continue
 		}
+		cw := s.Connected[ct.Code]
+		if cw == nil {
+			cw = []string{}
+		}
 		out = append(out, gin.H{
 			"code": ct.Code, "name": eng.City.Name, "bbox": ct.BBox, "testData": eng.IsTest,
+			"connectedWith": cw,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"cities": out})
@@ -124,7 +143,7 @@ func (s *Server) geocode(c *gin.Context) {
 	if !ok {
 		return
 	}
-	b := eng.City.BBox // [minLon, minLat, maxLon, maxLat]
+	b := eng.City.BBox                                       // [minLon, minLat, maxLon, maxLat]
 	vb := fmt.Sprintf("%v,%v,%v,%v", b[0], b[3], b[2], b[1]) // Nominatim: left,top,right,bottom
 	u := fmt.Sprintf(
 		"https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=zh-CN&bounded=1&viewbox=%s&q=%s",
@@ -199,6 +218,7 @@ type isochroneReq struct {
 	Longitude      float64 `json:"longitude" binding:"required"`
 	MaxTime        float64 `json:"maxTime" binding:"required"`
 	City           string  `json:"city"`
+	Scope          string  `json:"scope"` // city(默认,仅本城) | connected(沿连通网络自动跨城)
 	IncludeNetwork bool    `json:"includeNetwork"`
 }
 
@@ -212,6 +232,14 @@ func (s *Server) isochrone(c *gin.Context) {
 		badRequest(c, "maxTime 仅支持 30 / 45 / 60 / 90(分钟)")
 		return
 	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "city"
+	}
+	if scope != "city" && scope != "connected" {
+		badRequest(c, "scope 仅支持 city / connected")
+		return
+	}
 	code := req.City
 	if code == "" {
 		code = s.Cfg.Cities[0].Code
@@ -220,6 +248,13 @@ func (s *Server) isochrone(c *gin.Context) {
 	if !ok {
 		badRequest(c, fmt.Sprintf("未知城市 %q,可用: %v", code, s.cityCodes()))
 		return
+	}
+	if scope == "connected" {
+		if s.Global == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "全局连通网络未加载"})
+			return
+		}
+		eng = s.Global
 	}
 	if !checkCoord(c, req.Latitude, req.Longitude) {
 		return
@@ -233,13 +268,15 @@ func (s *Server) isochrone(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"city":              eng.City.Code,
+		"city":              code,
+		"scope":             scope,
 		"center":            gin.H{"latitude": req.Latitude, "longitude": req.Longitude},
 		"maxTime":           result.MaxTime,
 		"reachableStations": result.ReachableStations,
 		"entryStations":     result.EntryStations,
 		"computeMs":         result.ComputeMs,
 		"gridCells":         result.GridCells,
+		"reachedCities":     result.ReachedCities,
 		"testData":          result.TestData,
 		"notice":            result.Notice,
 		"network":           result.Network,

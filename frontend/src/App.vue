@@ -8,6 +8,13 @@ interface City {
   name: string;
   bbox: [number, number, number, number];
   testData: boolean;
+  connectedWith?: string[];
+}
+interface CityStat {
+  code: string;
+  name: string;
+  stations: number;
+  cells: number;
 }
 interface Station {
   id: number;
@@ -25,12 +32,14 @@ interface GeoResult {
 }
 interface IsochroneResp {
   city: string;
+  scope?: string;
   center: { latitude: number; longitude: number };
   maxTime: number;
   reachableStations: number;
   entryStations: Station[];
   computeMs: number;
   gridCells: number;
+  reachedCities?: CityStat[];
   testData: boolean;
   notice?: string;
   network?: GeoJSON.FeatureCollection;
@@ -44,10 +53,28 @@ const API_BASE = import.meta.env.DEV ? "http://127.0.0.1:8080" : "";
 const cities = ref<City[]>([]);
 const city = ref<string>("");
 const maxTime = ref<number>(60);
+const crossCity = ref(false);
 const computing = ref(false);
 const errorMsg = ref("");
 const result = ref<IsochroneResp | null>(null);
 const picked = ref<{ lat: number; lon: number } | null>(null);
+
+const currentCity = computed(() =>
+  cities.value.find((c) => c.code === city.value),
+);
+const connectedNames = computed(() =>
+  (currentCity.value?.connectedWith ?? [])
+    .map((code) => cities.value.find((c) => c.code === code)?.name ?? code)
+    .filter(Boolean),
+);
+const hasConnected = computed(() => connectedNames.value.length > 0);
+// 跨城开关默认关闭;当前城市无连通城市时始终按单城计算
+const effectiveCrossCity = computed(() => crossCity.value && hasConnected.value);
+const crossedCities = computed(() =>
+  (result.value?.reachedCities ?? []).filter(
+    (c) => c.code !== result.value?.city && (c.stations > 0 || c.cells > 0),
+  ),
+);
 
 // 地址搜索
 const query = ref("");
@@ -200,6 +227,7 @@ watch(city, (code) => {
   result.value = null;
   geoResults.value = [];
   searchDone.value = false;
+  if (!(c?.connectedWith?.length)) crossCity.value = false;
 });
 
 function flyToCity(c: City) {
@@ -273,6 +301,7 @@ async function compute() {
         latitude: picked.value.lat,
         longitude: picked.value.lon,
         maxTime: maxTime.value,
+        scope: effectiveCrossCity.value ? "connected" : "city",
         includeNetwork: showNetwork.value,
       }),
     });
@@ -348,12 +377,24 @@ function render(data: IsochroneResp) {
       </p>
 
       <section>
-        <h2>1. 城市</h2>
+        <h2>1. 城市 / 地图视角</h2>
         <select v-model="city" class="city-select">
           <option v-for="c in cities" :key="c.code" :value="c.code">
             {{ c.name }}
           </option>
         </select>
+        <label class="cross-toggle" :class="{ disabled: !hasConnected }">
+          <input
+            type="checkbox"
+            v-model="crossCity"
+            :disabled="!hasConnected"
+          />
+          自动跨城分析
+        </label>
+        <p v-if="hasConnected" class="hint">
+          同一连通网络:{{ connectedNames.join("、") }},开启后沿网络自动扩展
+        </p>
+        <p v-else class="hint">当前城市暂无跨城连接,仅分析本市范围</p>
       </section>
 
       <section>
@@ -408,17 +449,39 @@ function render(data: IsochroneResp) {
       <p v-if="errorMsg" class="error">{{ errorMsg }}</p>
 
       <section v-if="result" class="stats">
-        <h2>计算结果</h2>
+        <h2>
+          计算结果
+          <span v-if="result.scope === 'connected'" class="scope-tag"
+            >跨城</span
+          >
+        </h2>
         <p v-if="result.notice" class="warn">{{ result.notice }}</p>
         <p v-if="result.testData" class="warn">
           ⚠ 当前基于 TEST DATA(合成测试网络)
         </p>
+        <p v-if="crossedCities.length" class="crossed">
+          已跨城到达:{{ crossedCities.map((c) => c.name).join("、") }}
+        </p>
         <ul>
           <li>
             可达站点:<strong>{{ result.reachableStations }}</strong>
+            <span v-if="(result.reachedCities?.length ?? 0) > 1" class="breakdown">
+              ({{
+                result
+                  .reachedCities!.map((c) => `${c.name} ${c.stations}`)
+                  .join(" · ")
+              }})
+            </span>
           </li>
           <li>
             可达网格:<strong>{{ result.gridCells }}</strong> (500m×500m)
+            <span v-if="(result.reachedCities?.length ?? 0) > 1" class="breakdown">
+              ({{
+                result
+                  .reachedCities!.map((c) => `${c.name} ${c.cells}`)
+                  .join(" · ")
+              }})
+            </span>
           </li>
           <li>
             计算耗时:<strong>{{ result.computeMs }}</strong> ms
@@ -491,6 +554,51 @@ h2 {
   border: 1px solid #cbd5e1;
   border-radius: 6px;
   background: #fff;
+}
+.cross-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+.cross-toggle.disabled {
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+.cross-toggle input {
+  cursor: pointer;
+}
+.cross-toggle.disabled input {
+  cursor: not-allowed;
+}
+.scope-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #1d4ed8;
+  background: #dbeafe;
+  border-radius: 4px;
+  vertical-align: 1px;
+}
+.crossed {
+  font-size: 12px;
+  color: #1d4ed8;
+  background: #eff6ff;
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+.breakdown {
+  display: block;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #64748b;
 }
 .search-row {
   display: flex;

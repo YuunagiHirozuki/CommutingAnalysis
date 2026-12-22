@@ -15,11 +15,11 @@ type StopRef struct {
 // StopIndex 均匀网格哈希空间索引(按 refLat 处的每度米数划分)。
 // 站点总量在万级,均匀网格 + 3×3 邻域查询已足够,无需 R/KD 树。
 type StopIndex struct {
-	cellM   float64
-	refLat  float64
-	dLat    float64
-	dLon    float64
-	cells   map[string][]StopRef
+	cellM  float64
+	refLat float64
+	dLat   float64
+	dLon   float64
+	cells  map[string][]StopRef
 }
 
 // BuildStopIndex cellM 为索引格边长(米),建议等于查询半径。
@@ -89,11 +89,12 @@ type GridConfig struct {
 
 // Cell 一个可达网格。
 type Cell struct {
-	Row, Col                  int
+	Row, Col                       int
 	MinLon, MaxLon, MinLat, MaxLat float64
-	CenterLat, CenterLon      float64
-	TimeMin                   float64 // 理论可达时间
-	Level                     int     // 1..len(Levels)+1
+	CenterLat, CenterLon           float64
+	TimeMin                        float64 // 理论可达时间
+	Level                          int     // 1..len(Levels)+1
+	StopID                         int64   // 提供最短到达时间的站点 ID(用于按城市统计)
 }
 
 // Classify 时间 → 等级(1=最快档)。
@@ -139,10 +140,12 @@ func ComputeCells(times map[int64]float64, stops []StopRef, cfg GridConfig) []Ce
 			clat := minLat + (float64(r)+0.5)*dLat
 			clon := minLon + (float64(c)+0.5)*dLon
 			best := math.Inf(1)
+			var bestStop int64
 			for _, s := range ix.Nearby(clat, clon, cfg.WalkRadiusM) {
 				t := times[s.ID] + Haversine(clat, clon, s.Lat, s.Lon)/walkMPerMin
 				if t < best {
 					best = t
+					bestStop = s.ID
 				}
 			}
 			if math.IsInf(best, 1) || best > cfg.MaxTime {
@@ -155,6 +158,7 @@ func ComputeCells(times map[int64]float64, stops []StopRef, cfg GridConfig) []Ce
 				CenterLat: clat, CenterLon: clon,
 				TimeMin: best,
 				Level:   Classify(best, cfg.Levels),
+				StopID:  bestStop,
 			})
 		}
 	}
@@ -179,8 +183,8 @@ type Feature struct {
 
 // FeatureCollection GeoJSON 要素集合。
 type FeatureCollection struct {
-	Type     string     `json:"type"`
-	Features []Feature  `json:"features"`
+	Type     string    `json:"type"`
+	Features []Feature `json:"features"`
 }
 
 // CellsToGeoJSON 把可达网格转为 GeoJSON FeatureCollection(多边形,含时间与等级属性)。

@@ -1,7 +1,7 @@
 ﻿# 构建 Windows 免安装发布包:前端构建产物内嵌进单个 exe + 城市数据 + 配置。
-# 用法: powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version v0.1.0
+# 用法: powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version v1.0.0
 param(
-    [string]$Version = "v0.1.0",
+    [string]$Version = "v1.0.0",
     [string]$OutDir = ""
 )
 
@@ -60,10 +60,16 @@ $cfgText = $cfg | ConvertTo-Json -Depth 10
     (New-Object System.Text.UTF8Encoding($false))
 )
 
-foreach ($city in @("guangzhou", "foshan", "shenzhen")) {
-    $src = Join-Path $dataDir $city
-    if (-not (Test-Path (Join-Path $src "city.json"))) { throw "缺少城市数据: $src" }
-    Copy-Item -Recurse -Force $src (Join-Path $stagingDir "data\$city")
+$cityDirs = Get-ChildItem -Path $dataDir -Directory | Where-Object {
+    $_.Name -ne "test" -and (Test-Path (Join-Path $_.FullName "city.json"))
+}
+if (-not $cityDirs) { throw "data 目录下未发现城市数据(city.json)" }
+foreach ($dir in $cityDirs) {
+    Copy-Item -Recurse -Force $dir.FullName (Join-Path $stagingDir "data\$($dir.Name)")
+}
+$crossEdges = Join-Path $dataDir "cross_city_edges.json"
+if (Test-Path $crossEdges) {
+    Copy-Item -Force $crossEdges (Join-Path $stagingDir "data\cross_city_edges.json")
 }
 
 Copy-Item -Force (Join-Path $root "README.md") (Join-Path $stagingDir "README.md")
@@ -77,8 +83,9 @@ $usage = @"
 1. 将整个压缩包解压到任意目录（请保留 exe、config、data 的相对位置，不要只单独移动 exe）。
 2. 双击 CommutingAnalysis.exe。
 3. 程序启动后会自动用默认浏览器打开 http://127.0.0.1:8080 ；若未自动打开，请手动访问该地址。
-4. 在页面中选择城市（广州 / 佛山 / 深圳），搜索地名或在地图上点击选点，选择 30/45/60/90 分钟后点击「计算可达区域」。
-5. 关闭控制台窗口即停止服务。
+4. 在页面中选择城市 / 地图视角，搜索地名或在地图上点击选点，选择 30/45/60/90 分钟后点击「计算可达区域」。
+5. 如需跨城分析，当所选城市存在连通城市时可勾选「自动跨城分析」（默认关闭），结果会按城市拆分显示可达站点与网格。
+6. 关闭控制台窗口即停止服务。
 
 说明
 - 本版本已内嵌前端页面，无需安装 Go、Node.js、pnpm 或 Python。
